@@ -1,0 +1,3 @@
+[submodule "Wine-Prediction-Model"]
+	path = Wine-Prediction-Model
+	url = https://github.com/iam-veeramalla/Wine-Prediction-Model.git
