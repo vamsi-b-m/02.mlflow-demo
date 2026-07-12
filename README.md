@@ -1,58 +1,63 @@
-# MLflow Production Deployment on Kubernetes with Amazon Aurora PostgreSQL
+# MLflow on Kubernetes with Amazon Aurora PostgreSQL
 
-## Overview
+This project demonstrates deploying **MLflow** on a Kubernetes cluster using **Helm** with **Amazon Aurora PostgreSQL** as the backend store.
 
-This project demonstrates deploying MLflow on Kubernetes using:
+## Architecture
+
+```
+                  +----------------------+
+                  |      MLflow UI       |
+                  +----------+-----------+
+                              |
+                              |
+                        Backend Store
+                              |
+                              v
+          +--------------------------------------+
+          | Amazon Aurora PostgreSQL             |
+          | IAM Database Authentication Enabled  |
+          +--------------------------------------+
+```
+
+## Tech Stack
 
 - Kubernetes (kind)
 - Helm
+- MLflow
 - Amazon Aurora PostgreSQL
-- IAM Database Authentication
-- Amazon S3 (Artifact Store)
-- AWS CLI
 - PostgreSQL
-
----
-
-# Architecture
-
-```
-                    +--------------------+
-                    |     MLflow UI      |
-                    +----------+---------+
-                               |
-                               |
-                        Backend Store
-                               |
-                               v
-                  Amazon Aurora PostgreSQL
-                    (IAM Authentication)
-
-                               |
-
-                    Artifact Store (S3)
-```
+- AWS CLI
+- kubectl
+- Docker
 
 ---
 
 # Prerequisites
 
+Install the following tools:
+
 - Docker
 - kind
 - kubectl
 - Helm
-- AWS CLI configured
-- PostgreSQL client (psql)
+- AWS CLI
+- PostgreSQL Client (`psql`)
+
+Configure AWS CLI:
+
+```bash
+aws configure
+```
 
 ---
 
-# Step 1 - Create Kubernetes Cluster
+# 1. Create a Kubernetes Cluster
 
 ```bash
 kind create cluster --name mlflow-prod-demo
 ```
 
-Verify:
+Verify the cluster:
 
 ```bash
 kubectl get nodes
@@ -60,14 +65,15 @@ kubectl get nodes
 
 ---
 
-# Step 2 - Install Helm Repository
+# 2. Add the MLflow Helm Repository
 
 ```bash
 helm repo add community-charts https://community-charts.github.io/helm-charts
+
 helm repo update
 ```
 
-Verify
+Verify:
 
 ```bash
 helm search repo mlflow
@@ -75,29 +81,32 @@ helm search repo mlflow
 
 ---
 
-# Step 3 - Create Aurora PostgreSQL Cluster
+# 3. Provision an Amazon Aurora PostgreSQL Cluster
 
-Create an Aurora PostgreSQL cluster from AWS Console.
-
-Important settings
+Create an **Amazon Aurora PostgreSQL** cluster with the following settings:
 
 - Engine: Aurora PostgreSQL
 - IAM Database Authentication: Enabled
-- Public Access: Enabled
-- Security Group allows port 5432
-- Region: ap-south-1
+- Public Access: Enabled (for demo purposes)
+- Security Group allowing inbound traffic on **5432**
+
+Export the cluster endpoint:
+
+```bash
+export RDSHOST=<your-aurora-cluster-endpoint>
+```
+
+Example:
+
+```bash
+export RDSHOST="mlflow-demo-postgres-database.cluster-xxxxxxxx.ap-south-1.rds.amazonaws.com"
+```
 
 ---
 
-# Step 4 - Verify Connectivity
+# 4. Connect to Aurora
 
-Export endpoint
-
-```bash
-export RDSHOST=<cluster-endpoint>
-```
-
-Generate IAM Token
+Generate an IAM authentication token:
 
 ```bash
 TOKEN=$(aws rds generate-db-auth-token \
@@ -107,7 +116,7 @@ TOKEN=$(aws rds generate-db-auth-token \
     --region ap-south-1)
 ```
 
-Connect
+Connect using PostgreSQL:
 
 ```bash
 psql \
@@ -121,25 +130,41 @@ sslmode=require"
 
 ---
 
-# Step 5 - Create MLflow Database
+# 5. Create the MLflow Database
+
+Create a database:
 
 ```sql
 CREATE DATABASE mlflow;
 ```
 
-Create user
+Create a database user:
 
 ```sql
 CREATE ROLE mlflow_user LOGIN;
 ```
 
-Grant privileges
+Grant access to the database:
 
 ```sql
 GRANT ALL PRIVILEGES ON DATABASE mlflow TO mlflow_user;
+```
 
+Grant IAM authentication:
+
+```sql
+GRANT rds_iam TO mlflow_user;
+```
+
+Switch to the MLflow database:
+
+```sql
 \c mlflow
+```
 
+Grant schema permissions:
+
+```sql
 GRANT ALL ON SCHEMA public TO mlflow_user;
 
 ALTER SCHEMA public OWNER TO mlflow_user;
@@ -147,90 +172,9 @@ ALTER SCHEMA public OWNER TO mlflow_user;
 
 ---
 
-# Step 6 - IAM Authentication
+# 6. Verify Database Access
 
-Aurora Free Tier enables IAM authentication.
-
-Password authentication failed with
-
-```
-FATAL: PAM authentication failed
-```
-
-Checking memberships
-
-```sql
-SELECT
-    r.rolname,
-    ARRAY(
-      SELECT b.rolname
-      FROM pg_auth_members m
-      JOIN pg_roles b
-      ON b.oid = m.roleid
-      WHERE m.member = r.oid
-    ) AS memberships
-FROM pg_roles r;
-```
-
-Grant IAM role
-
-```sql
-GRANT rds_iam TO mlflow_user;
-```
-
-Verify
-
-```sql
-SELECT
-    r.rolname,
-    ARRAY(
-      SELECT b.rolname
-      FROM pg_auth_members m
-      JOIN pg_roles b
-      ON b.oid = m.roleid
-      WHERE m.member = r.oid
-    ) AS memberships
-FROM pg_roles r
-WHERE r.rolname='mlflow_user';
-```
-
-Output
-
-```
-mlflow_user | {rds_iam}
-```
-
----
-
-# Step 7 - Verify IAM Login
-
-Generate token
-
-```bash
-TOKEN=$(aws rds generate-db-auth-token \
-    --hostname $RDSHOST \
-    --port 5432 \
-    --username mlflow_user \
-    --region ap-south-1)
-```
-
-Connect
-
-```bash
-psql \
-"host=$RDSHOST \
-port=5432 \
-dbname=mlflow \
-user=mlflow_user \
-password=$TOKEN \
-sslmode=require"
-```
-
----
-
-# Step 8 - Install MLflow
-
-Generate token
+Generate an IAM token for the MLflow user:
 
 ```bash
 export DB_TOKEN=$(aws rds generate-db-auth-token \
@@ -240,7 +184,25 @@ export DB_TOKEN=$(aws rds generate-db-auth-token \
     --region ap-south-1)
 ```
 
-Deploy
+Verify the connection:
+
+```bash
+psql \
+"host=$RDSHOST \
+port=5432 \
+dbname=mlflow \
+user=mlflow_user \
+password=$DB_TOKEN \
+sslmode=require"
+```
+
+Successful login confirms that the database is ready for MLflow.
+
+---
+
+# 7. Deploy MLflow
+
+Install MLflow using Helm:
 
 ```bash
 helm install mlflow community-charts/mlflow \
@@ -257,48 +219,44 @@ helm install mlflow community-charts/mlflow \
 
 ---
 
-# Step 9 - Verify Deployment
+# 8. Verify the Deployment
 
-Pods
+Check the pod status:
 
 ```bash
 kubectl get pods -n mlflow
 ```
 
-Describe
+Example:
 
-```bash
-kubectl describe pod <pod-name> -n mlflow
+```
+NAME                      READY   STATUS    RESTARTS   AGE
+mlflow-xxxxxxxxxx-xxxxx   1/1     Running   0          2m
 ```
 
-Migration logs
+View MLflow logs:
 
 ```bash
-kubectl logs <pod-name> \
--c mlflow-db-migration \
--n mlflow
+kubectl logs <pod-name> -c mlflow -n mlflow
 ```
 
-Application logs
+View database migration logs:
 
 ```bash
-kubectl logs <pod-name> \
--c mlflow \
--n mlflow
+kubectl logs <pod-name> -c mlflow-db-migration -n mlflow
 ```
 
 ---
 
-# Step 10 - Port Forward
+# 9. Access the MLflow UI
+
+Forward port 5000:
 
 ```bash
-kubectl port-forward \
-pod/<pod-name> \
-5000:5000 \
--n mlflow
+kubectl port-forward pod/<pod-name> 5000:5000 -n mlflow
 ```
 
-Open
+Open your browser:
 
 ```
 http://localhost:5000
@@ -306,81 +264,72 @@ http://localhost:5000
 
 ---
 
-# Lessons Learned
+# Useful Commands
 
-## 1. Aurora IAM Authentication
-
-Aurora PostgreSQL with IAM authentication does not accept traditional database passwords.
-
-Instead, every connection requires a short-lived IAM authentication token generated using
+## List Helm Releases
 
 ```bash
-aws rds generate-db-auth-token
+helm list -n mlflow
 ```
 
----
+## Uninstall MLflow
 
-## 2. PAM Authentication Failure
-
-```
-FATAL: PAM authentication failed
+```bash
+helm uninstall mlflow -n mlflow
 ```
 
-Cause
-
-- IAM authentication enabled
-- Static password used
-
-Resolution
-
-- Grant `rds_iam`
-- Generate IAM token
-- Connect using generated token
-
----
-
-## 3. MLflow Community Chart Limitation
-
-The Helm chart expects a static PostgreSQL password.
-
-Passing an IAM token works for deployment but is **not production-ready** because IAM tokens expire after approximately 15 minutes.
-
-A production deployment should instead use:
-
-- Custom MLflow image
-- Token refresh mechanism
-- IRSA (Amazon EKS)
-- AWS Secrets Manager
-- External Secrets Operator
-
----
-
-# Useful Commands
+## Check Pods
 
 ```bash
 kubectl get pods -n mlflow
+```
 
-kubectl logs <pod> -c mlflow -n mlflow
+## Describe Pod
 
-kubectl logs <pod> -c mlflow-db-migration -n mlflow
+```bash
+kubectl describe pod <pod-name> -n mlflow
+```
 
-helm list -n mlflow
+## View MLflow Logs
 
-helm uninstall mlflow -n mlflow
+```bash
+kubectl logs <pod-name> -c mlflow -n mlflow
+```
 
-kubectl port-forward pod/<pod> 5000:5000 -n mlflow
+## View Database Migration Logs
+
+```bash
+kubectl logs <pod-name> -c mlflow-db-migration -n mlflow
 ```
 
 ---
 
-# Tech Stack
+# Project Structure
 
-- Kubernetes
-- Helm
-- MLflow
-- Amazon Aurora PostgreSQL
-- IAM Database Authentication
-- PostgreSQL
-- AWS CLI
-- kind
-- kubectl
+```
+.
+├── README.md
+└── kubernetes/
+```
+
+---
+
+# Future Improvements
+
+- Configure Amazon S3 as the MLflow artifact store.
+- Deploy on Amazon EKS.
+- Use IAM Roles for Service Accounts (IRSA).
+- Expose MLflow using an Ingress Controller.
+- Add TLS termination.
+- Integrate Prometheus and Grafana for monitoring.
+- Implement GitOps using Argo CD.
+
+---
+
+# Notes
+
+This guide uses **Amazon Aurora PostgreSQL with IAM Database Authentication**.
+
+For this demo, an IAM authentication token is generated during deployment and supplied to the Helm chart as the database password.
+
+Since IAM authentication tokens expire after approximately **15 minutes**, this deployment approach is intended for **learning and experimentation**. For production deployments, implement a credential refresh mechanism or use a supported long-lived credential strategy for the backend database.
